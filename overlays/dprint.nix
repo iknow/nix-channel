@@ -1,9 +1,8 @@
-{ lib
-, dprint
+{ dprint
 , jq
 , fetchurl
 , runCommand
-, writeShellScriptBin
+, makeWrapper
 
 , dprintJson
 }:
@@ -25,21 +24,17 @@ let
 
   plugins = map prefetchPlugin dprintConfig.plugins;
 
-  normalizeCache = if lib.versionAtLeast dprint.version "0.55.0" then ''
-    for metadata in "$out"/plugins/*.json; do
-      jq '.createdTime = 1' "$metadata" > "$metadata.tmp"
-      mv "$metadata.tmp" "$metadata"
-    done
-  '' else ''
-    jq '
-      if .schemaVersion != 8 then error("dprint cache schema version changed") end |
-      .plugins |= with_entries(.value.createdTime = 1)
-    ' "$out/plugin-cache-manifest.json" > manifest.json
-    mv manifest.json "$out/plugin-cache-manifest.json"
-  '';
+  # used to map nix paths back to their remote urls in the plugin cache
+  # manifest so that the original dprint.json can be used
+  urls = builtins.listToAttrs (map (p: {
+    name = "local:${builtins.unsafeDiscardStringContext p}";
+    value = "remote:${p.url}";
+  }) plugins);
 
   dprintCache = runCommand "dprint-cache" {
     nativeBuildInputs = [ dprint jq ];
+
+    mapping = builtins.toJSON urls;
 
     simplifiedConfig = builtins.toJSON {
       inherit plugins;
@@ -56,21 +51,19 @@ let
     # cleanup lock files
     rm -r "$out/locks"
 
-    # dprint does not read createdTime; normalize it so the cache is reproducible.
-    ${normalizeCache}
+    # map keys with nix paths back to the original urls
+    # also fixes createdTime to epoch
+    jq --argjson mapping "$mapping" '
+      if .schemaVersion != 8 then error("dprint cache schema version changed") end |
+      .plugins |= with_entries(.key = $mapping[.key] | .value.createdTime = 1)
+    ' "$out/plugin-cache-manifest.json" > tmp.json
+    mv tmp.json "$out/plugin-cache-manifest.json"
   '';
-
-  pluginFlags = builtins.concatStringsSep " " (map toString plugins);
 in
-writeShellScriptBin "dprint" ''
-  export DPRINT_CACHE_DIR="${dprintCache}"
-
-  case "''${1-}" in
-    ""|--help|-h|--version|-V)
-      exec "${dprint}/bin/dprint" "$@"
-      ;;
-    *)
-      exec "${dprint}/bin/dprint" "$@" --plugins ${pluginFlags}
-      ;;
-  esac
+runCommand "dprint-wrapped" {
+  nativeBuildInputs = [ makeWrapper ];
+} ''
+  mkdir -p "$out/bin"
+  makeWrapper "${dprint}/bin/dprint" "$out/bin/dprint" \
+    --set DPRINT_CACHE_DIR "${dprintCache}"
 ''
