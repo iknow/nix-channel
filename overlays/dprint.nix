@@ -1,9 +1,11 @@
 {
+  lib,
   dprint,
   jq,
   fetchurl,
   runCommand,
   makeWrapper,
+  xxhash,
 
   dprintJson,
 }:
@@ -47,6 +49,7 @@ let
         nativeBuildInputs = [
           dprint
           jq
+          xxhash
         ];
 
         mapping = builtins.toJSON urls;
@@ -57,24 +60,62 @@ let
 
         passAsFile = [ "simplifiedConfig" ];
       }
-      ''
-        mkdir -p "$out"
-        export DPRINT_CACHE_DIR="$out"
+      (
+        ''
+          mkdir -p "$out"
+          export DPRINT_CACHE_DIR="$out"
 
-        # run dprint so it caches the plugins
-        dprint output-file-paths -c "$simplifiedConfigPath"
+          # run dprint so it caches the plugins
+          dprint output-file-paths -c "$simplifiedConfigPath"
 
-        # cleanup lock files
-        rm -r "$out/locks"
+          # cleanup lock files
+          rm -r "$out/locks"
+        ''
 
-        # map keys with nix paths back to the original urls
-        # also fixes createdTime to epoch
-        jq --argjson mapping "$mapping" '
-          if .schemaVersion != 8 then error("dprint cache schema version changed") end |
-          .plugins |= with_entries(.key = $mapping[.key] | .value.createdTime = 1)
-        ' "$out/plugin-cache-manifest.json" > tmp.json
-        mv tmp.json "$out/plugin-cache-manifest.json"
-      '';
+        + (
+          if lib.versionAtLeast dprint.version "0.55.0" then
+            # Plugins are cached under a hash of the environment and their path,
+            # recompute the hash for the original path, and move the plugin there,
+            # fixing up the manifest along the way.
+            #
+            ''
+              for manifest in $out/plugins/*.json; do
+                local_cache_key=$(basename "$manifest")
+                local_cache_key=''${local_cache_key%.json}
+
+                read -r remote_cache_key rest < <(
+                  jq -j --argjson mapping "$mapping" \
+                    '"\(.signature)\u0000\($mapping[.source])"' \
+                    "$manifest" \
+                    | xxhsum -
+                )
+
+                jq --argjson mapping "$mapping" '
+                  del(.localStamps) |
+                  .source = $mapping[.source] |
+                  .createdTime = 1
+                ' \
+                  < $out/plugins/$local_cache_key.json \
+                  > $out/plugins/$remote_cache_key.json
+
+                rm $out/plugins/$local_cache_key.json
+
+                mv $out/plugins/$local_cache_key.cwasm \
+                   $out/plugins/$remote_cache_key.cawsm
+              done
+            ''
+          else
+            ''
+              # map keys with nix paths back to the original urls
+              # also fixes createdTime to epoch
+              jq --argjson mapping "$mapping" '
+                if .schemaVersion != 8 then error("dprint cache schema version changed") end |
+                .plugins |= with_entries(.key = $mapping[.key] | .value.createdTime = 1)
+              ' "$out/plugin-cache-manifest.json" > tmp.json
+              mv tmp.json "$out/plugin-cache-manifest.json"
+            ''
+        )
+      );
 in
 runCommand "dprint-wrapped"
   {
