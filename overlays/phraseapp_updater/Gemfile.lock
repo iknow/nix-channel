@@ -8,7 +8,7 @@ GEM
       ffi (>= 1.15.0)
     ffi (1.17.2)
     hashdiff (1.0.1)
-    json (2.10.2)
+    json (2.19.9)
     link-header-parser (4.0.0)
     oj (3.17.3)
       bigdecimal (>= 3.0)
