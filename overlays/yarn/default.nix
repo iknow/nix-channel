@@ -4,8 +4,8 @@ let
   berry2nix-src = fetchFromGitHub {
     owner = "iknow";
     repo = "berry2nix";
-    rev = "51e03af8431c1e773d2a23fb491fb6169c8786b8";
-    sha256 = "sha256-rrtbGO+8mmaTWpt+E8rjSmvgIFW1ohM8gQUkcgJTQL0=";
+    rev = "388f5ddd071e6bbe18bd49c69d08578462e349aa";
+    sha256 = "sha256-pLPAgFsALMIu6RHn6j//o5At2CoXAEKbmVg8YpeWyZc=";
   };
 
   inherit (callPackage (berry2nix-src + "/yarn") {}) yarn-patched;
